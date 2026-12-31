@@ -267,6 +267,67 @@ test('metadata is written to files without clobbering edits', async t => {
   assert.equal(await fileBulkTask(file), 'empty');
 });
 
+test('headings between horizontal rules are not treated as frontmatter in bulk', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'memo-keyless-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'memo.md');
+  const add = () =>
+    addMetadataToFile(
+      file,
+      () => assert.fail('generated'),
+      () => false
+    );
+  // YAML では # で始まる行がコメントになり、エラーにならない
+  for (const text of ['---\n# 大事な見出し\n---\n本文\n', '\uFEFF---\r\n# 見出し\r\n\r\n## 小見出し\r\n---\r\n本文\r\n']) {
+    await fs.writeFile(file, text);
+    assert.equal(await fileClearTask(file), 'invalid');
+    assert.equal(await clearMetadataFromFile(file, () => false), 'invalid');
+    assert.equal(await fileBulkTask(file), 'keyless');
+    assert.equal(await add(), 'keyless');
+    assert.equal(await fs.readFile(file, 'utf8'), text);
+  }
+  // キーがあれば、コメント付きでもフロントマターとして扱う
+  await fs.writeFile(file, '---\n# コメント\ntags: [a]\n---\n本文\n');
+  assert.equal(await fileBulkTask(file), 'generate');
+  assert.equal(await clearMetadataFromFile(file, () => false), 'cleared');
+  // 空のフロントマターは失う内容がないため、これまでどおり値を足す
+  assert.equal(bulkTask('---\n---\n本文'), 'generate');
+});
+test('notes that are not UTF-8 are left untouched in bulk', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'memo-encoding-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'memo.md');
+  const frontmatter = '---\ntags: [a]\n---\n';
+  const contents = [
+    // Shift_JIS の「日本語」
+    Buffer.concat([Buffer.from(frontmatter), Buffer.from([0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x0a])]),
+    Buffer.from('\uFEFF' + frontmatter + '本文\n', 'utf16le'),
+    Buffer.from(frontmatter + 'text\n', 'utf16le')
+  ];
+  for (const content of contents) {
+    await fs.writeFile(file, content);
+    assert.equal(await fileBulkTask(file), 'encoding');
+    assert.equal(
+      await addMetadataToFile(
+        file,
+        () => assert.fail('generated'),
+        () => false
+      ),
+      'encoding'
+    );
+    assert.equal(await fileClearTask(file), 'encoding');
+    assert.equal(await clearMetadataFromFile(file, () => false), 'encoding');
+    assert.deepEqual(await fs.readFile(file), content);
+  }
+  // 検索は書き戻さないため、読める範囲で対象にする
+  await fs.writeFile(file, contents[0]);
+  const [note] = await readNotes([{ path: file, name: 'memo.md', directory: false }]);
+  assert.deepEqual(note.metadata.tags, ['a']);
+  // 元から U+FFFD を含む UTF-8 のメモは対象にする
+  await fs.writeFile(file, frontmatter + '\uFFFD\n');
+  assert.equal(await clearMetadataFromFile(file, () => false), 'cleared');
+  assert.equal(await fs.readFile(file, 'utf8'), '\uFFFD\n');
+});
 test('metadata is written without replacing the file', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'memo-in-place-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

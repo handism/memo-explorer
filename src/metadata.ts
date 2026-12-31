@@ -202,11 +202,21 @@ export async function createMetadata(
   }
 }
 
-/** 一括付与で付与しなかった理由。done は summary が既にあるメモ */
-export type Skip = 'done' | 'empty' | 'large' | 'busy' | 'changed';
+/**
+ * 中身はあるのにキーが1つもないフロントマターか。YAML では # で始まる行がコメントになるため、
+ * 水平線の --- に挟まれた Markdown の見出しがこれに当たる
+ */
+function keyless(yaml: string | undefined): boolean {
+  return !!yaml?.trim() && parse(yaml).contents === null;
+}
+/** ファイルの内容から、一括処理の対象にできないとわかる理由。encoding は UTF-8 として読めないメモ */
+type Unreadable = 'large' | 'encoding';
+/** 一括付与で付与しなかった理由。done は summary が既にあるメモ、keyless は見出しなどだけが --- に挟まれたメモ */
+export type Skip = 'done' | 'empty' | 'keyless' | 'busy' | 'changed' | Unreadable;
 /** 一括付与で行うこと。対象外ならその理由を返す。フロントマターを解釈できなければ例外 */
-export function bulkTask(text: string): 'generate' | 'done' | 'empty' {
+export function bulkTask(text: string): 'generate' | 'done' | 'empty' | 'keyless' {
   const { yaml, body } = splitFrontmatter(text.replace(/^\uFEFF/, ''));
+  if (keyless(yaml)) return 'keyless';
   if (existingKeys(yaml).includes('summary')) return 'done';
   return body.trim() ? 'generate' : 'empty';
 }
@@ -215,18 +225,31 @@ export function markdown(file: string, defaultExtension: string): boolean {
   const extension = path.extname(file).toLowerCase();
   return extension === '.md' || extension === '.markdown' || (extension !== '.txt' && extension === defaultExtension.toLowerCase());
 }
-async function read(file: string): Promise<string | undefined> {
+async function read(file: string): Promise<Buffer | undefined> {
   const handle = await fs.open(file, 'r');
   try {
-    return (await handle.stat()).size > maxSearchSize ? undefined : await handle.readFile('utf8');
+    return (await handle.stat()).size > maxSearchSize ? undefined : await handle.readFile();
   } finally {
     await handle.close();
   }
 }
+/**
+ * 書き戻すために読む。Shift_JIS などのメモを UTF-8 として読むと、読めない文字が置き換わったまま保存してしまうため、
+ * 元のバイト列に戻せるものだけを返す。NUL を含むものは BOM のない UTF-16 とみなす
+ */
+function decode(content: Buffer | undefined): { text: string } | { skip: Unreadable } {
+  if (!content) return { skip: 'large' };
+  if (content.includes(0)) return { skip: 'encoding' };
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content) };
+  } catch {
+    return { skip: 'encoding' };
+  }
+}
 /** ファイルに一括付与で行うこと。対象外ならその理由を返す */
-export async function fileBulkTask(file: string): Promise<'generate' | 'done' | 'empty' | 'large'> {
-  const text = await read(file);
-  return text === undefined ? 'large' : bulkTask(text);
+export async function fileBulkTask(file: string): Promise<ReturnType<typeof bulkTask> | Unreadable> {
+  const content = decode(await read(file));
+  return 'skip' in content ? content.skip : bulkTask(content.text);
 }
 /** フロントマターを差し替えた全文。BOM と改行コードは保つ。yaml が undefined ならフロントマターごと消す */
 function replaceFrontmatter(text: string, yaml: string | undefined): string {
@@ -283,45 +306,47 @@ export async function addMetadataToFile(
 ): Promise<'generate' | Skip> {
   if (busy()) return 'busy';
   const before = await read(file);
-  if (before === undefined) return 'large';
-  const task = bulkTask(before);
+  const content = decode(before);
+  if ('skip' in content) return content.skip;
+  const { text } = content;
+  const task = bulkTask(text);
   if (task !== 'generate') return task;
-  const { yaml, body } = splitFrontmatter(before.replace(/^\uFEFF/, ''));
+  const { yaml, body } = splitFrontmatter(text.replace(/^\uFEFF/, ''));
   const metadata = await generate(body);
   if (busy()) return 'busy';
-  if ((await read(file)) !== before) return 'changed';
-  await writeInPlace(file, replaceFrontmatter(before, mergeFrontmatter(yaml, metadata, false)));
+  const after = await read(file);
+  if (!before || !after?.equals(before)) return 'changed';
+  await writeInPlace(file, replaceFrontmatter(text, mergeFrontmatter(yaml, metadata, false)));
   return task;
 }
 /**
  * 一括消去で消すフロントマターがあるか。none はフロントマターのないメモ。
- * invalid はキーと値の形式として読めないもの。水平線の --- に挟まれた本文かもしれず、保存すると元に戻せないため消さない
+ * invalid はキーと値の形式として読めないもの（見出しだけのものを含む）。水平線の --- に挟まれた本文かもしれず、保存すると元に戻せないため消さない
  */
 function clearTask(text: string): 'clear' | 'none' | 'invalid' {
   const { yaml } = splitFrontmatter(text.replace(/^\uFEFF/, ''));
   if (yaml === undefined) return 'none';
   try {
-    parse(yaml);
-    return 'clear';
+    return keyless(yaml) ? 'invalid' : 'clear';
   } catch {
     return 'invalid';
   }
 }
 /** ファイルから一括消去で消すか。対象外ならその理由を返す */
-export async function fileClearTask(file: string): Promise<'clear' | 'none' | 'invalid' | 'large'> {
-  const text = await read(file);
-  return text === undefined ? 'large' : clearTask(text);
+export async function fileClearTask(file: string): Promise<ReturnType<typeof clearTask> | Unreadable> {
+  const content = decode(await read(file));
+  return 'skip' in content ? content.skip : clearTask(content.text);
 }
 /** 消去しなかった理由 */
-export type ClearSkip = 'none' | 'invalid' | 'large' | 'busy';
+export type ClearSkip = 'none' | 'invalid' | 'busy' | Unreadable;
 /** ファイルのフロントマターを --- ごと消して保存する */
 export async function clearMetadataFromFile(file: string, busy: () => boolean): Promise<'cleared' | ClearSkip> {
   if (busy()) return 'busy';
-  const before = await read(file);
-  if (before === undefined) return 'large';
-  const task = clearTask(before);
+  const content = decode(await read(file));
+  if ('skip' in content) return content.skip;
+  const task = clearTask(content.text);
   if (task !== 'clear') return task;
-  await writeInPlace(file, replaceFrontmatter(before, undefined));
+  await writeInPlace(file, replaceFrontmatter(content.text, undefined));
   return 'cleared';
 }
 
@@ -357,8 +382,9 @@ export async function readNotes(files: Entry[]): Promise<{ entry: Entry; metadat
     const batch = await Promise.all(
       files.slice(start, start + 16).map(async entry => {
         try {
-          const text = await read(entry.path);
-          return text === undefined ? undefined : { entry, metadata: noteMetadata(text) };
+          // 検索は書き戻さないため、UTF-8 以外のメモも読める範囲で対象にする
+          const content = await read(entry.path);
+          return content && { entry, metadata: noteMetadata(content.toString('utf8')) };
         } catch {
           return undefined;
         }

@@ -327,7 +327,9 @@ export async function activate(context: vscode.ExtensionContext) {
   const skipLabels: Record<Skip, string> = {
     done: '付与済み（summary あり）',
     empty: '本文が空',
+    keyless: '先頭の --- の間にキーがない',
     large: '2MB超',
+    encoding: 'UTF-8 以外の文字コード',
     busy: 'エディタに未保存の変更あり',
     changed: '生成中に変更あり'
   };
@@ -474,6 +476,7 @@ export async function activate(context: vscode.ExtensionContext) {
     none: 'フロントマターなし',
     invalid: 'キーと値の形式として読めない',
     large: '2MB超',
+    encoding: 'UTF-8 以外の文字コード',
     busy: 'エディタに未保存の変更あり'
   };
   /** フォルダ配下のメモのフロントマターを --- ごとまとめて消去して保存する */
