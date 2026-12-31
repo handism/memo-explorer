@@ -10,6 +10,14 @@ export function storagePath(value: string): string {
   if (!path.isAbsolute(expanded)) throw new Error('保存先には絶対パスまたは ~/ から始まるパスを指定してください。');
   return path.resolve(expanded);
 }
+/** 表示用に、ホームフォルダ配下のパスを ~ から始まる形に縮める */
+export function homePath(target: string, home = os.homedir()): string {
+  return inside(home, target) ? path.join('~', path.relative(home, target)) : target;
+}
+/** ワークスペースの表示名。.code-workspace は拡張子を省く */
+export function workspaceName(target: string): string {
+  return path.basename(target, '.code-workspace') || target;
+}
 
 export function validateName(value: string): string | undefined {
   if (!value || !value.trim()) return '名前を入力してください。';

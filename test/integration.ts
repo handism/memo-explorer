@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { MemoTree, BookmarkTree, BrokenBookmarksError, Bookmark } from '../src/extension';
+import { MemoTree, BookmarkTree, BrokenListError, Bookmark, WorkspaceTree, Workspace } from '../src/extension';
 import { formatDate, Entry } from '../src/core';
 
 async function waitFor(check: () => boolean | Promise<boolean>, description: string) {
@@ -25,6 +25,8 @@ export async function run(): Promise<void> {
     dragAndDrop: vscode.TreeDragAndDropController<Entry>;
     bookmarks: BookmarkTree;
     bookmarkView: vscode.TreeView<Bookmark>;
+    workspaces: WorkspaceTree;
+    workspaceView: vscode.TreeView<Workspace>;
   };
   assert.equal(api.tree.store?.root, path.join(root, 'notes'));
   assert.ok((await fs.stat(api.tree.store.root)).isDirectory());
@@ -45,11 +47,24 @@ export async function run(): Promise<void> {
     'settings',
     'bookmark',
     'unbookmark',
-    'showInTree'
+    'showInTree',
+    'switchWorkspace',
+    'addCurrentWorkspace',
+    'addWorkspace',
+    'openWorkspace',
+    'openWorkspaceInNewWindow',
+    'removeWorkspace'
   ])
     assert.ok(commands.includes(`memo.${id}`));
   const keybindings = (ext.packageJSON as { contributes: { keybindings: { command: string }[] } }).contributes.keybindings;
-  for (const id of ['memo.createDaily', 'memo.createFile', 'memo.search', 'memo.searchText', 'memoExplorer.files.focus'])
+  for (const id of [
+    'memo.createDaily',
+    'memo.createFile',
+    'memo.search',
+    'memo.searchText',
+    'memo.switchWorkspace',
+    'memoExplorer.files.focus'
+  ])
     assert.ok(
       keybindings.some(k => k.command === id),
       id
@@ -291,10 +306,10 @@ export async function run(): Promise<void> {
       await legacy.update(list => [...list, one]);
       assert.deepEqual(JSON.parse(await fs.readFile(legacyFile, 'utf8')), [memo, one], 'migrated bookmarks are written to the file');
       await fs.writeFile(legacyFile, '["not closed"');
-      await assert.rejects(legacy.load(), BrokenBookmarksError);
+      await assert.rejects(legacy.load(), BrokenListError);
       await assert.rejects(
         legacy.update(list => list),
-        BrokenBookmarksError
+        BrokenListError
       );
       const backup = await legacy.reset();
       assert.equal(await fs.readFile(backup, 'utf8'), '["not closed"', 'broken file is kept');
@@ -303,6 +318,34 @@ export async function run(): Promise<void> {
     } finally {
       legacy.dispose();
     }
+    const storage = path.join(root, 'user-data', 'User', 'globalStorage', 'local-tools.memo-explorer', 'workspaces.json');
+    const alpha = path.join(root, 'alpha'),
+      beta = path.join(root, 'beta.code-workspace'),
+      gone = path.join(root, 'gone');
+    await fs.mkdir(alpha);
+    await fs.writeFile(beta, '{"folders":[]}');
+    assert.deepEqual(await api.workspaces.getChildren(), [], 'no workspaces at first');
+    await api.workspaces.update(() => [alpha, beta, gone]);
+    assert.deepEqual(JSON.parse(await fs.readFile(storage, 'utf8')), [alpha, beta, gone], 'workspaces are saved to a file');
+    const [folderItem, fileItem, missingItem] = await api.workspaces.getChildren();
+    assert.deepEqual([folderItem.missing, fileItem.missing, missingItem.missing], [false, false, true]);
+    const alphaItem = api.workspaces.getTreeItem(folderItem);
+    assert.equal(alphaItem.command?.command, 'memo.openWorkspace');
+    assert.equal(alphaItem.contextValue, 'memoWorkspace');
+    assert.equal(api.workspaces.getTreeItem(fileItem).label, 'beta', 'workspace file extension is omitted');
+    assert.equal(api.workspaces.getTreeItem(missingItem).command, undefined, 'missing workspace cannot be opened');
+    const currentItem = api.workspaces.getTreeItem({ ...folderItem, current: true });
+    assert.equal(currentItem.command, undefined, 'current workspace is not reopened');
+    assert.equal(currentItem.contextValue, 'memoWorkspace.current');
+    const order = new vscode.DataTransfer();
+    api.workspaces.handleDrag([missingItem], order);
+    await api.workspaces.handleDrop(folderItem, order);
+    assert.deepEqual(api.workspaces.all, [gone, alpha, beta], 'workspaces reorder by drag and drop');
+    await vscode.commands.executeCommand('memo.removeWorkspace', missingItem);
+    assert.deepEqual(api.workspaces.all, [alpha, beta]);
+    await vscode.commands.executeCommand('memo.removeWorkspace', folderItem, [folderItem, fileItem]);
+    assert.deepEqual(JSON.parse(await fs.readFile(storage, 'utf8')), [], 'selected workspaces are removed together');
+    assert.ok((await fs.stat(alpha)).isDirectory(), 'removing a workspace keeps the folder');
     const switched = path.join(root, 'other-notes');
     await vscode.workspace.getConfiguration('memoExplorer').update('storagePath', switched, vscode.ConfigurationTarget.Global);
     await waitFor(() => api.tree.store?.root === switched, 'storage reconfiguration');
@@ -320,7 +363,7 @@ export async function run(): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 700));
     assert.equal(refreshes, before, 'old watcher disposed');
     console.log(
-      'PASS integration: activation, commands, keybindings, daily preservation, daily folder, daily date folders, daily extension, auto reveal, file icons, hierarchy, editor opening, drag and drop move, external create/delete, no refresh on change, storage switch, watcher disposal, hidden folder ignore, partial refresh, external drop copy, external folder drop filtering, bookmarks, bookmark reorder, bookmark drop from tree, broken bookmark file, legacy bookmark migration'
+      'PASS integration: activation, commands, keybindings, daily preservation, daily folder, daily date folders, daily extension, auto reveal, file icons, hierarchy, editor opening, drag and drop move, external create/delete, no refresh on change, storage switch, watcher disposal, hidden folder ignore, partial refresh, external drop copy, external folder drop filtering, bookmarks, bookmark reorder, bookmark drop from tree, broken bookmark file, legacy bookmark migration, workspace list'
     );
   } finally {
     subscription.dispose();

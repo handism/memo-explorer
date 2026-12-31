@@ -17,10 +17,14 @@ import {
   message,
   addBookmarks,
   removeBookmarks,
-  renameBookmarks
+  renameBookmarks,
+  homePath,
+  workspaceName
 } from './core';
 import { MemoTree, MemoDragAndDrop } from './memoTree';
-import { BookmarkTree, BrokenBookmarksError } from './bookmarkTree';
+import { BookmarkTree } from './bookmarkTree';
+import { PathListTree, BrokenListError } from './pathListTree';
+import { WorkspaceTree, Workspace, currentWorkspace } from './workspaceTree';
 import { searchText } from './searchText';
 import { FoundationModel, CancelledError } from './foundationModel';
 import {
@@ -41,7 +45,9 @@ import {
 } from './metadata';
 
 export { MemoTree, MemoDragAndDrop } from './memoTree';
-export { BookmarkTree, BrokenBookmarksError, Bookmark } from './bookmarkTree';
+export { BookmarkTree, Bookmark } from './bookmarkTree';
+export { BrokenListError } from './pathListTree';
+export { WorkspaceTree, Workspace } from './workspaceTree';
 
 /** 設定値の解釈に失敗したとき、どの設定が原因かをエラー文に添える */
 function setting<T>(key: string, parse: () => T): T {
@@ -83,6 +89,12 @@ export async function activate(context: vscode.ExtensionContext) {
     canSelectMany: true,
     dragAndDropController: bookmarks
   });
+  const workspaces = new WorkspaceTree(path.join(context.globalStorageUri.fsPath, 'workspaces.json'), report);
+  const workspaceView = vscode.window.createTreeView('memoExplorer.workspaces', {
+    treeDataProvider: workspaces,
+    canSelectMany: true,
+    dragAndDropController: workspaces
+  });
   // ツリーの読み込みエラーは展開のたびに起き得るため、ダイアログではなくビュー上に表示する
   let failure: string | undefined;
   context.subscriptions.push(
@@ -93,29 +105,30 @@ export async function activate(context: vscode.ExtensionContext) {
       failure = error;
     })
   );
-  // ブックマークの保存ファイルを読めないときは、ビュー上に表示し、壊れていれば退避して作り直せるようにする
-  let bookmarkFailure: string | undefined;
-  const recover = async (error: BrokenBookmarksError) => {
+  // 保存ファイルを読めないときは、ビュー上に表示し、壊れていれば退避して作り直せるようにする
+  const recover = async (list: PathListTree<{ path: string }>, error: BrokenListError) => {
     const answer = await vscode.window.showErrorMessage(
       `Memo Explorer: ${error.message}`,
-      { detail: '壊れたファイルは別名で残し、空のブックマークから始め直します。' },
+      { detail: `壊れたファイルは別名で残し、空の${list.label}から始め直します。` },
       '退避して作り直す'
     );
     if (answer !== '退避して作り直す') return;
-    const backup = await bookmarks.reset();
-    void vscode.window.showInformationMessage(`壊れたブックマークのファイルを退避しました。${backup}`);
+    const backup = await list.reset();
+    void vscode.window.showInformationMessage(`壊れた${list.label}のファイルを退避しました。${backup}`);
   };
-  context.subscriptions.push(
-    bookmarks.onDidChangeStatus(error => {
+  const showStatus = <T extends { path: string }>(list: PathListTree<T>, listView: vscode.TreeView<T>) => {
+    let shown: string | undefined;
+    return list.onDidChangeStatus(error => {
       const text = error === undefined ? undefined : message(error);
-      if (text === bookmarkFailure) return;
-      bookmarkFailure = text;
-      bookmarkView.message = text && `ブックマークを読み込めません。${text}`;
+      if (text === shown) return;
+      shown = text;
+      listView.message = text && `${list.label}を読み込めません。${text}`;
       if (!text) return;
       output.appendLine(text);
-      if (error instanceof BrokenBookmarksError) recover(error).catch(report);
-    })
-  );
+      if (error instanceof BrokenListError) recover(list, error).catch(report);
+    });
+  };
+  context.subscriptions.push(showStatus(bookmarks, bookmarkView), showStatus(workspaces, workspaceView));
   await bookmarks.load().catch(() => undefined);
   async function configure(): Promise<void> {
     const current = ++generation;
@@ -196,20 +209,25 @@ export async function activate(context: vscode.ExtensionContext) {
   }
   const open = async (target: string, selection?: vscode.Range) =>
     vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(target)), { preview: false, selection });
-  const register = (id: string, handler: (store: MemoStore, entry?: Entry, entries?: Entry[]) => Promise<unknown>) => {
+  const command = <A extends unknown[]>(id: string, handler: (...args: A) => Promise<unknown>) => {
     context.subscriptions.push(
-      vscode.commands.registerCommand(id, async (entry?: Entry, entries?: Entry[]) => {
+      vscode.commands.registerCommand(id, async (...args: A) => {
         try {
-          await ready;
-          const store = tree.store;
-          if (!store) throw new Error('保存先の設定を確認してください。');
-          return await handler(store, entry, entries);
+          return await handler(...args);
         } catch (error) {
           report(error);
         }
       })
     );
   };
+  /** メモの保存先を使うコマンド */
+  const register = (id: string, handler: (store: MemoStore, entry?: Entry, entries?: Entry[]) => Promise<unknown>) =>
+    command(id, async (entry?: Entry, entries?: Entry[]) => {
+      await ready;
+      const store = tree.store;
+      if (!store) throw new Error('保存先の設定を確認してください。');
+      return handler(store, entry, entries);
+    });
   /** 右クリックした項目が複数選択に含まれていれば選択全体を、含まれていなければその項目だけを対象にする */
   const picked = <T extends { path: string }>(argument: T, all?: T[]) => (all?.some(e => e.path === argument.path) ? all : [argument]);
   /** コマンドパレットから実行したときは、エディタで開いているメモを対象にする */
@@ -644,6 +662,71 @@ export async function activate(context: vscode.ExtensionContext) {
     await store.assertInside(target);
     await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(target));
   });
+  // ワークスペースの切り替えはメモの保存先に依存しないため、保存先を開けないときも使えるようにする
+  const openWorkspace = async (target: string, forceNewWindow: boolean) => {
+    if (!(await fs.stat(target).catch(() => undefined))) throw new Error(`ワークスペースが見つかりません。${target}`);
+    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target), {
+      forceNewWindow,
+      forceReuseWindow: !forceNewWindow
+    });
+  };
+  const addWorkspaces = (targets: string[]) => workspaces.update(list => addBookmarks(list, targets));
+  command('memo.switchWorkspace', async () => {
+    type Item = vscode.QuickPickItem & { run?: () => PromiseLike<unknown> };
+    // 切り替え先を選ぶ画面なので、開いているものと見つからないものは出さない
+    const items = workspaces.getChildren().then((list): Item[] => [
+      ...list
+        .filter(w => !w.current && !w.missing)
+        .map(w => ({
+          label: workspaceName(w.path),
+          description: homePath(path.dirname(w.path)),
+          run: () => openWorkspace(w.path, false)
+        })),
+      { label: '', kind: vscode.QuickPickItemKind.Separator },
+      ...(list.some(w => w.current) || !currentWorkspace()
+        ? []
+        : [{ label: '$(add) 現在のワークスペースを登録', run: () => vscode.commands.executeCommand('memo.addCurrentWorkspace') }]),
+      { label: '$(folder-opened) フォルダを選んで登録…', run: () => vscode.commands.executeCommand('memo.addWorkspace') },
+      { label: '$(history) 最近使用した項目から開く…', run: () => vscode.commands.executeCommand('workbench.action.openRecent') }
+    ]);
+    const item = await vscode.window.showQuickPick(items, { placeHolder: '切り替えるワークスペースを選択', matchOnDescription: true });
+    await item?.run?.();
+  });
+  command('memo.addCurrentWorkspace', async () => {
+    const current = currentWorkspace();
+    if (!current)
+      throw new Error('登録できるワークスペースを開いていません。ローカルのフォルダか、保存済みのワークスペースを開いてください。');
+    const added = await addWorkspaces([current]);
+    void vscode.window.showInformationMessage(
+      `「${workspaceName(current)}」${added.includes(current) ? 'を登録しました。' : 'は登録済みです。'}`
+    );
+  });
+  command('memo.addWorkspace', async () => {
+    // Windows・Linux ではファイルとフォルダを同時に選べず、フォルダの選択になる
+    const uris = await vscode.window.showOpenDialog({
+      title: '登録するワークスペースを選択',
+      openLabel: '登録',
+      canSelectFolders: true,
+      canSelectFiles: process.platform === 'darwin',
+      canSelectMany: true,
+      filters: { ワークスペース: ['code-workspace'] }
+    });
+    if (uris?.length) await addWorkspaces(uris.map(u => u.fsPath));
+  });
+  command('memo.openWorkspace', async (workspace: Workspace) => openWorkspace(workspace.path, false));
+  command('memo.openWorkspaceInNewWindow', async (workspace: Workspace) => openWorkspace(workspace.path, true));
+  command('memo.removeWorkspace', async (workspace: Workspace, all?: Workspace[]) => {
+    const targets = picked(workspace, all).map(w => w.path);
+    await workspaces.update(list => list.filter(w => !targets.includes(w)));
+  });
+  context.subscriptions.push(
+    workspaces,
+    workspaceView,
+    // 登録は全ウィンドウで共有するため、他のウィンドウから戻ったときに読み直す
+    vscode.window.onDidChangeWindowState(state => {
+      if (state.focused && workspaceView.visible) workspaces.refresh();
+    })
+  );
   context.subscriptions.push(
     tree,
     view,
@@ -689,5 +772,5 @@ export async function activate(context: vscode.ExtensionContext) {
   );
   ready = configure();
   await ready;
-  return { tree, view, dragAndDrop, bookmarks, bookmarkView };
+  return { tree, view, dragAndDrop, bookmarks, bookmarkView, workspaces, workspaceView };
 }

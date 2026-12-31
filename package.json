@@ -67,6 +67,10 @@
         {
           "id": "memoExplorer.bookmarks",
           "name": "ブックマーク"
+        },
+        {
+          "id": "memoExplorer.workspaces",
+          "name": "ワークスペース"
         }
       ]
     },
@@ -158,6 +162,41 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "memo.switchWorkspace",
+        "title": "ワークスペースを切り替え",
+        "category": "Memo Explorer",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "memo.addCurrentWorkspace",
+        "title": "現在のワークスペースを登録",
+        "category": "Memo Explorer",
+        "icon": "$(add)"
+      },
+      {
+        "command": "memo.addWorkspace",
+        "title": "フォルダを選んでワークスペースに登録",
+        "category": "Memo Explorer",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "memo.openWorkspace",
+        "title": "ワークスペースを開く",
+        "category": "Memo Explorer"
+      },
+      {
+        "command": "memo.openWorkspaceInNewWindow",
+        "title": "新しいウィンドウで開く",
+        "category": "Memo Explorer",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "memo.removeWorkspace",
+        "title": "ワークスペースの登録を解除",
+        "category": "Memo Explorer",
+        "icon": "$(close)"
+      },
+      {
         "command": "memo.settings",
         "title": "設定を開く",
         "category": "Memo Explorer",
@@ -205,6 +244,16 @@
           "command": "memo.settings",
           "when": "view == memoExplorer.files",
           "group": "settings"
+        },
+        {
+          "command": "memo.addCurrentWorkspace",
+          "when": "view == memoExplorer.workspaces",
+          "group": "navigation@1"
+        },
+        {
+          "command": "memo.addWorkspace",
+          "when": "view == memoExplorer.workspaces",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
@@ -272,6 +321,31 @@
           "command": "memo.reveal",
           "when": "view == memoExplorer.bookmarks && viewItem != memoBookmark.missing",
           "group": "reveal"
+        },
+        {
+          "command": "memo.openWorkspaceInNewWindow",
+          "when": "view == memoExplorer.workspaces && viewItem == memoWorkspace",
+          "group": "inline@1"
+        },
+        {
+          "command": "memo.removeWorkspace",
+          "when": "view == memoExplorer.workspaces",
+          "group": "inline@2"
+        },
+        {
+          "command": "memo.openWorkspace",
+          "when": "view == memoExplorer.workspaces && viewItem == memoWorkspace",
+          "group": "navigation@1"
+        },
+        {
+          "command": "memo.openWorkspaceInNewWindow",
+          "when": "view == memoExplorer.workspaces && viewItem == memoWorkspace",
+          "group": "navigation@2"
+        },
+        {
+          "command": "memo.removeWorkspace",
+          "when": "view == memoExplorer.workspaces",
+          "group": "workspace"
         }
       ],
       "commandPalette": [
@@ -281,6 +355,18 @@
         },
         {
           "command": "memo.showInTree",
+          "when": "false"
+        },
+        {
+          "command": "memo.openWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "memo.openWorkspaceInNewWindow",
+          "when": "false"
+        },
+        {
+          "command": "memo.removeWorkspace",
           "when": "false"
         }
       ]
@@ -305,6 +391,10 @@
       {
         "command": "memoExplorer.files.focus",
         "key": "ctrl+alt+e"
+      },
+      {
+        "command": "memo.switchWorkspace",
+        "key": "ctrl+alt+w"
       }
     ],
     "configuration": {
@@ -354,6 +444,10 @@
       {
         "view": "memoExplorer.bookmarks",
         "contents": "ブックマークはまだありません。\nメモやフォルダを右クリックして「ブックマークに追加」を選ぶと、ここからすぐに開けます。"
+      },
+      {
+        "view": "memoExplorer.workspaces",
+        "contents": "よく使うワークスペースを登録すると、クリックだけで切り替えられます。\n[現在のワークスペースを登録](command:memo.addCurrentWorkspace)\n[フォルダを選んで登録](command:memo.addWorkspace)"
       }
     ]
   },

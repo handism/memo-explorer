@@ -23,6 +23,8 @@ import {
   renameBookmarks,
   moveBookmarks,
   insertBookmarks,
+  homePath,
+  workspaceName,
   maxSearchSize
 } from '../src/core';
 
@@ -296,6 +298,15 @@ test('bookmarks keep order and follow renames and deletions', () => {
   assert.deepEqual(renameBookmarks([p('ab.md')], p('a'), p('z')), [p('ab.md')], 'sibling with shared prefix untouched');
   assert.deepEqual(removeBookmarks(list, [p('a')]), [p('b.md')], 'folder deletion removes children');
   assert.deepEqual(removeBookmarks(list, [p('b.md')]), [p('a', 'x.md'), p('a')]);
+});
+test('workspaces are shown by name and home-relative path', () => {
+  const home = path.resolve('home', 'me');
+  assert.equal(homePath(path.join(home, 'git', 'app'), home), path.join('~', 'git', 'app'));
+  assert.equal(homePath(home, home), '~');
+  assert.equal(homePath(path.resolve('home', 'me2'), home), path.resolve('home', 'me2'), 'sibling with shared prefix untouched');
+  assert.equal(workspaceName(path.join(home, 'app')), 'app');
+  assert.equal(workspaceName(path.join(home, 'team.code-workspace')), 'team');
+  assert.equal(workspaceName(path.parse(home).root), path.parse(home).root, 'file system root');
 });
 test('bookmarks reorder by drag and drop', () => {
   const p = (...s: string[]) => path.resolve('/memo', ...s);
