@@ -26,7 +26,7 @@ import { BookmarkTree } from './bookmarkTree';
 import { PathListTree, BrokenListError } from './pathListTree';
 import { OpenWindows } from './openWindows';
 import { WorkspaceTree, Workspace, currentWorkspace } from './workspaceTree';
-import { searchText } from './searchText';
+import { searchText, unreadableItem } from './searchText';
 import { FoundationModel, CancelledError } from './foundationModel';
 import {
   splitFrontmatter,
@@ -255,9 +255,13 @@ export async function activate(context: vscode.ExtensionContext) {
   async function choose(store: MemoStore, entry?: Entry): Promise<Entry | undefined> {
     if (entry) return entry;
     // 一覧の取得を待たずに開き、取得中はビジー表示にする
+    const unreadable: string[] = [];
     const items = store
-      .allFiles()
-      .then(files => files.map(e => ({ label: e.name, description: path.relative(store.root, e.path), entry: e })));
+      .allFiles(store.root, folder => unreadable.push(folder))
+      .then((files): (vscode.QuickPickItem & { entry?: Entry })[] => [
+        ...files.map(e => ({ label: e.name, description: path.relative(store.root, e.path), entry: e })),
+        ...(unreadable.length ? [unreadableItem(store, unreadable)] : [])
+      ]);
     return (await vscode.window.showQuickPick(items, { placeHolder: 'メモファイル名を入力', matchOnDescription: true }))?.entry;
   }
   register('memo.createFile', async (store, entry) => {
@@ -329,7 +333,6 @@ export async function activate(context: vscode.ExtensionContext) {
   };
   /** フォルダ配下のメモにまとめて付与する。既存の値は上書きせず、summary があるメモは付与済みとして飛ばす */
   async function generateFolder(store: MemoStore, folder: Entry): Promise<void> {
-    const files = (await store.allFiles(folder.path)).filter(e => markdown(e.name, store.defaultExtension));
     const targets: Entry[] = [],
       skipped = new Map<Skip, number>(),
       failed: string[] = [];
@@ -343,6 +346,9 @@ export async function activate(context: vscode.ExtensionContext) {
       failed.push(relative(entry));
       log(entry, `失敗 ${message(error)}`);
     };
+    // 読めないサブフォルダは失敗として数え、残りのメモを処理する
+    const unreadable = (target: string, error: unknown) => fail({ path: target, name: path.basename(target), directory: true }, error);
+    const files = (await store.allFiles(folder.path, unreadable)).filter(e => markdown(e.name, store.defaultExtension));
     // 生成に時間がかかるため、先に対象を数えて確認する
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'メモを確認中…' }, async () => {
       for (const entry of files) {
@@ -358,7 +364,7 @@ export async function activate(context: vscode.ExtensionContext) {
     const summary = () =>
       [
         ...[...skipped].map(([reason, count]) => `スキップ（${skipLabels[reason]}）: ${count}件`),
-        ...(failed.length ? [`確認できなかったメモ（詳細は出力パネル）: ${failed.length}件`] : [])
+        ...(failed.length ? [`確認できなかった項目（詳細は出力パネル）: ${failed.length}件`] : [])
       ].join('\n');
     if (!targets.length) {
       void vscode.window.showInformationMessage(`「${folder.name}」に付与するメモはありません。`, { detail: summary() });
@@ -466,12 +472,12 @@ export async function activate(context: vscode.ExtensionContext) {
   });
   const clearSkipLabels: Record<ClearSkip, string> = {
     none: 'フロントマターなし',
+    invalid: 'キーと値の形式として読めない',
     large: '2MB超',
     busy: 'エディタに未保存の変更あり'
   };
   /** フォルダ配下のメモのフロントマターを --- ごとまとめて消去して保存する */
   async function clearFolder(store: MemoStore, folder: Entry): Promise<void> {
-    const files = (await store.allFiles(folder.path)).filter(e => markdown(e.name, store.defaultExtension));
     const targets: Entry[] = [],
       skipped = new Map<ClearSkip, number>(),
       failed: string[] = [];
@@ -485,6 +491,9 @@ export async function activate(context: vscode.ExtensionContext) {
       failed.push(relative(entry));
       log(entry, `失敗 ${message(error)}`);
     };
+    // 読めないサブフォルダは失敗として数え、残りのメモを処理する
+    const unreadable = (target: string, error: unknown) => fail({ path: target, name: path.basename(target), directory: true }, error);
+    const files = (await store.allFiles(folder.path, unreadable)).filter(e => markdown(e.name, store.defaultExtension));
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'メモを確認中…' }, async () => {
       for (const entry of files) {
         try {
@@ -496,16 +505,27 @@ export async function activate(context: vscode.ExtensionContext) {
         }
       }
     });
+    // フロントマターのないメモ以外で、消去の対象から外れたもの
+    const excluded = [
+      ...[...skipped]
+        .filter(([reason]) => reason !== 'none')
+        .map(([reason, count]) => `スキップ（${clearSkipLabels[reason]}）: ${count}件`),
+      ...(failed.length ? [`確認できなかった項目（詳細は出力パネル）: ${failed.length}件`] : [])
+    ];
     if (!targets.length) {
-      void vscode.window.showInformationMessage(`「${folder.name}」にフロントマターのあるメモはありません。`);
+      void vscode.window.showInformationMessage(
+        `「${folder.name}」に消去するフロントマターはありません。${excluded.length ? excluded.join('、') + '。' : ''}`
+      );
       return;
     }
     const answer = await vscode.window.showWarningMessage(
       `「${folder.name}」の${targets.length}件のメモからフロントマターを消去しますか？`,
       {
         modal: true,
-        detail:
-          'フロントマターを --- ごと消して保存します。tags・summary 以外のキー（手書きの値や旧版で自動付与した値を含む）もすべて消えます。'
+        detail: [
+          'フロントマターを --- ごと消して保存します。tags・summary 以外のキー（手書きの値や旧版で自動付与した値を含む）もすべて消えます。',
+          ...(excluded.length ? ['', ...excluded] : [])
+        ].join('\n')
       },
       '消去する'
     );
@@ -558,13 +578,15 @@ export async function activate(context: vscode.ExtensionContext) {
   });
   register('memo.searchTag', async store => {
     // 一覧の取得を待たずに開き、取得中はビジー表示にする
+    const unreadable: string[] = [];
     const groups = store
-      .allFiles()
+      .allFiles(store.root, folder => unreadable.push(folder))
       .then(readNotes)
       .then(notes => groupNotes(notes));
     const items = groups.then((list): (vscode.QuickPickItem & { group?: (typeof list)[number] })[] => {
-      if (!list.length) return [{ label: 'タグのあるメモはありません' }];
-      return list.map(group => ({ label: `$(tag) ${group.name}`, description: `${group.notes.length}件`, group }));
+      const notes = unreadable.length ? [unreadableItem(store, unreadable)] : [];
+      if (!list.length) return [{ label: 'タグのあるメモはありません' }, ...notes];
+      return [...list.map(group => ({ label: `$(tag) ${group.name}`, description: `${group.notes.length}件`, group })), ...notes];
     });
     const picked = await vscode.window.showQuickPick(items, { placeHolder: 'タグを選択' });
     if (!picked?.group) return;

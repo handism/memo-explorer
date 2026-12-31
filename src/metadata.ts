@@ -235,15 +235,41 @@ function replaceFrontmatter(text: string, yaml: string | undefined): string {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   return bom + (yaml === undefined ? '' : frontmatterBlock(yaml, eol)) + text.slice(bom.length + end);
 }
-/** 同じフォルダの隠しファイルに書いてから置き換え、途中で止まってもメモを壊さない */
-async function writeAtomic(file: string, content: string): Promise<void> {
-  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
+async function overwrite(handle: fs.FileHandle, content: Buffer): Promise<void> {
+  for (let offset = 0; offset < content.length;)
+    offset += (await handle.write(content, offset, content.length - offset, offset)).bytesWritten;
+  await handle.truncate(content.length);
+  await handle.sync();
+}
+/**
+ * メモを上書きする。別のファイルに置き換えると作成日時や Finder のタグが失われるため、元のファイルに直接書く。
+ * 途中で止まっても内容を失わないよう、書き終えるまで同じフォルダの隠しファイルに元の内容を残す
+ */
+async function writeInPlace(file: string, content: string): Promise<void> {
+  const backup = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
+  const handle = await fs.open(file, 'r+');
   try {
-    await fs.writeFile(temporary, content, { mode: (await fs.stat(file)).mode });
-    await fs.rename(temporary, file);
-  } catch (error) {
-    await fs.rm(temporary, { force: true });
-    throw error;
+    const original = await handle.readFile();
+    try {
+      await fs.writeFile(backup, original, { mode: (await handle.stat()).mode, flush: true });
+    } catch (error) {
+      await fs.rm(backup, { force: true });
+      throw error;
+    }
+    try {
+      await overwrite(handle, Buffer.from(content));
+    } catch (error) {
+      try {
+        await overwrite(handle, original);
+      } catch {
+        throw new Error(`メモを書き込めず、元にも戻せませんでした。元の内容は ${backup} に残しています。`, { cause: error });
+      }
+      await fs.rm(backup, { force: true });
+      throw error;
+    }
+    await fs.rm(backup, { force: true });
+  } finally {
+    await handle.close();
   }
 }
 /**
@@ -264,24 +290,38 @@ export async function addMetadataToFile(
   const metadata = await generate(body);
   if (busy()) return 'busy';
   if ((await read(file)) !== before) return 'changed';
-  await writeAtomic(file, replaceFrontmatter(before, mergeFrontmatter(yaml, metadata, false)));
+  await writeInPlace(file, replaceFrontmatter(before, mergeFrontmatter(yaml, metadata, false)));
   return task;
 }
-/** ファイルに消去するフロントマターがあるか。none はフロントマターのないメモ */
-export async function fileClearTask(file: string): Promise<'clear' | 'none' | 'large'> {
+/**
+ * 一括消去で消すフロントマターがあるか。none はフロントマターのないメモ。
+ * invalid はキーと値の形式として読めないもの。水平線の --- に挟まれた本文かもしれず、保存すると元に戻せないため消さない
+ */
+function clearTask(text: string): 'clear' | 'none' | 'invalid' {
+  const { yaml } = splitFrontmatter(text.replace(/^\uFEFF/, ''));
+  if (yaml === undefined) return 'none';
+  try {
+    parse(yaml);
+    return 'clear';
+  } catch {
+    return 'invalid';
+  }
+}
+/** ファイルから一括消去で消すか。対象外ならその理由を返す */
+export async function fileClearTask(file: string): Promise<'clear' | 'none' | 'invalid' | 'large'> {
   const text = await read(file);
-  if (text === undefined) return 'large';
-  return splitFrontmatter(text.replace(/^\uFEFF/, '')).yaml === undefined ? 'none' : 'clear';
+  return text === undefined ? 'large' : clearTask(text);
 }
 /** 消去しなかった理由 */
-export type ClearSkip = 'none' | 'large' | 'busy';
-/** ファイルのフロントマターを --- ごと消して保存する。中身を解釈できなくても消す */
+export type ClearSkip = 'none' | 'invalid' | 'large' | 'busy';
+/** ファイルのフロントマターを --- ごと消して保存する */
 export async function clearMetadataFromFile(file: string, busy: () => boolean): Promise<'cleared' | ClearSkip> {
   if (busy()) return 'busy';
   const before = await read(file);
   if (before === undefined) return 'large';
-  if (splitFrontmatter(before.replace(/^\uFEFF/, '')).yaml === undefined) return 'none';
-  await writeAtomic(file, replaceFrontmatter(before, undefined));
+  const task = clearTask(before);
+  if (task !== 'clear') return task;
+  await writeInPlace(file, replaceFrontmatter(before, undefined));
   return 'cleared';
 }
 

@@ -5,6 +5,14 @@ import { MemoStore, Entry, maxSearchSize } from './core';
 type Item = vscode.QuickPickItem & { target?: string; range?: vscode.Range };
 const limit = 200;
 
+/** 読めずに飛ばしたフォルダがあることを、検索結果の一覧の末尾で知らせる項目 */
+export function unreadableItem(store: MemoStore, folders: string[]): vscode.QuickPickItem {
+  return {
+    label: `$(warning) 読み込めないフォルダが${folders.length}件あり、その中のメモは含まれていません`,
+    description: folders.map(f => path.relative(store.root, f)).join(', '),
+    alwaysShow: true
+  };
+}
 /**
  * メモ本文の全文検索。入力のたびに検索し、選んだ一致行を返す。
  * filesChanged は保存先でファイルが作成・削除されたときに発火し、使い回しているファイル一覧を捨てる合図にする
@@ -19,14 +27,19 @@ export async function searchText(
   pick.matchOnDescription = true;
   let current = 0,
     debounce: ReturnType<typeof setTimeout> | undefined,
-    files: Promise<Entry[]> | undefined;
+    files: Promise<Entry[]> | undefined,
+    unreadable: string[] = [];
   // 検索画面を開いている間にメモが増減したら、次の検索で一覧を取り直す
   const changes = filesChanged(() => (files = undefined));
   const search = async (query: string, id: number) => {
     pick.busy = true;
     try {
       // ファイル一覧は検索画面を開いている間だけ使い回し、入力のたびにフォルダを走査しない
-      files ??= store.allFiles();
+      if (!files) {
+        const folders: string[] = [];
+        unreadable = folders;
+        files = store.allFiles(store.root, folder => folders.push(folder));
+      }
       files.catch(() => (files = undefined));
       const skipped: Entry[] = [];
       // 1件多く探し、上限を超えたかどうかを判定する
@@ -57,6 +70,7 @@ export async function searchText(
           description: skipped.map(e => path.relative(store.root, e.path)).join(', '),
           alwaysShow: true
         });
+      if (unreadable.length) notes.push(unreadableItem(store, unreadable));
       if (!matches.length && query.trim()) items.push({ label: '一致するメモはありません', alwaysShow: true });
       if (items.length && notes.length) items.push({ label: '', kind: vscode.QuickPickItemKind.Separator, alwaysShow: true });
       pick.items = [...items, ...notes];

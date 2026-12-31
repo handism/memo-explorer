@@ -334,14 +334,27 @@ export class MemoStore {
     }
     return plan;
   }
-  async allFiles(directory = this.root): Promise<Entry[]> {
+  /**
+   * 配下のメモをすべて返す。読めないサブフォルダは飛ばして unreadable で知らせ、読めるメモまで使えなくならないようにする。
+   * 起点のフォルダを読めなければ例外
+   */
+  async allFiles(directory = this.root, unreadable?: (folder: string, error: unknown) => void): Promise<Entry[]> {
     // シンボリックリンクは list() で除外されるため、配下の確認は起点の1回で足りる
     await this.assertInside(directory);
     const result: Entry[] = [],
       pending = [directory];
     // ツリーと同じ順（フォルダごとに名前順）に並べる。後から取り出すため、サブフォルダは逆順に積む
     while (pending.length) {
-      const entries = await this.list(pending.pop()!);
+      const folder = pending.pop()!;
+      let entries: Entry[];
+      try {
+        entries = await this.list(folder);
+      } catch (error) {
+        if (folder === directory) throw error;
+        // 走査中に外部で消えたフォルダは、元から無いものとして扱う
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable?.(folder, error);
+        continue;
+      }
       result.push(...entries.filter(e => !e.directory));
       pending.push(
         ...entries
