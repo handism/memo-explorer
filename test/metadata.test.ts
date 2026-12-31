@@ -220,11 +220,16 @@ test('metadata is written to files without clobbering edits', async t => {
   assert.equal(await fs.readFile(file, 'utf8'), '\uFEFF- 本文\r\n');
   assert.equal(await fileClearTask(file), 'none');
   assert.equal(await clearMetadataFromFile(file, () => false), 'none');
-  // 解釈できないフロントマターや空のフロントマターも消す
-  for (const text of ['---\ntags: [a\n---\n本文\n', '---\n---\n本文\n']) {
+  // 空のフロントマターも消す
+  await fs.writeFile(file, '---\n---\n本文\n');
+  assert.equal(await clearMetadataFromFile(file, () => false), 'cleared');
+  assert.equal(await fs.readFile(file, 'utf8'), '本文\n');
+  // 水平線に挟まれた本文かもしれないため、キーと値の形式として読めないものは消さない
+  for (const text of ['---\ntags: [a\n---\n本文\n', '---\n大事な本文\n\n- 箇条書き\n\n---\n続き\n', '---\n一行だけの本文\n---\n続き\n']) {
     await fs.writeFile(file, text);
-    assert.equal(await clearMetadataFromFile(file, () => false), 'cleared');
-    assert.equal(await fs.readFile(file, 'utf8'), '本文\n');
+    assert.equal(await fileClearTask(file), 'invalid');
+    assert.equal(await clearMetadataFromFile(file, () => false), 'invalid');
+    assert.equal(await fs.readFile(file, 'utf8'), text);
   }
   assert.deepEqual(await fs.readdir(root), ['memo.md']);
 
@@ -260,6 +265,62 @@ test('metadata is written to files without clobbering edits', async t => {
   assert.equal(await clearMetadataFromFile(file, () => false), 'large');
   await fs.writeFile(file, '');
   assert.equal(await fileBulkTask(file), 'empty');
+});
+
+test('metadata is written without replacing the file', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'memo-in-place-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'memo.md');
+  await fs.writeFile(file, '本文\n');
+  // 別のファイルに置き換えると、作成日時や Finder のタグが失われる
+  const before = await fs.stat(file, { bigint: true });
+  const same = async () => {
+    const after = await fs.stat(file, { bigint: true });
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.birthtimeNs, before.birthtimeNs);
+    assert.equal(after.mode, before.mode);
+    assert.deepEqual(await fs.readdir(root), ['memo.md'], 'no backup is left behind');
+  };
+  const add = () =>
+    addMetadataToFile(
+      file,
+      () => Promise.resolve(metadata),
+      () => false
+    );
+  assert.equal(await add(), 'generate');
+  await same();
+  // 短くなるときに、元の内容が末尾に残らない
+  assert.equal(await clearMetadataFromFile(file, () => false), 'cleared');
+  assert.equal(await fs.readFile(file, 'utf8'), '本文\n');
+  await same();
+  // 書き込めないメモは変更しない
+  await fs.chmod(file, 0o444);
+  if (process.getuid?.() !== 0) await assert.rejects(add());
+  await fs.chmod(file, 0o644);
+  assert.equal(await fs.readFile(file, 'utf8'), '本文\n');
+  assert.deepEqual(await fs.readdir(root), ['memo.md']);
+});
+
+test('unreadable subfolders do not hide the other notes', async t => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('permissions cannot be removed');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'memo-unreadable-'));
+  const locked = path.join(root, 'locked');
+  t.after(async () => {
+    await fs.chmod(locked, 0o755);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await fs.mkdir(locked);
+  await fs.writeFile(path.join(root, 'memo.md'), 'hello');
+  await fs.chmod(locked, 0);
+  const store = new MemoStore(root),
+    unreadable: string[] = [];
+  assert.deepEqual(
+    (await store.allFiles(root, folder => unreadable.push(folder))).map(e => e.name),
+    ['memo.md']
+  );
+  assert.deepEqual(unreadable, [locked]);
+  assert.equal((await store.search('hello')).length, 1);
+  await assert.rejects(store.allFiles(locked), 'the starting folder must be readable');
 });
 
 test('all files can be listed from a subfolder', async t => {
