@@ -24,6 +24,7 @@ import {
 import { MemoTree, MemoDragAndDrop } from './memoTree';
 import { BookmarkTree } from './bookmarkTree';
 import { PathListTree, BrokenListError } from './pathListTree';
+import { OpenWindows } from './openWindows';
 import { WorkspaceTree, Workspace, currentWorkspace } from './workspaceTree';
 import { searchText } from './searchText';
 import { FoundationModel, CancelledError } from './foundationModel';
@@ -89,7 +90,10 @@ export async function activate(context: vscode.ExtensionContext) {
     canSelectMany: true,
     dragAndDropController: bookmarks
   });
-  const workspaces = new WorkspaceTree(path.join(context.globalStorageUri.fsPath, 'workspaces.json'), report);
+  const windows = new OpenWindows(vscode.Uri.joinPath(context.globalStorageUri, 'windows').fsPath);
+  // 記録できなくても、別のウィンドウで開いていることを表示できないだけなので起動は続ける
+  await windows.record(currentWorkspace()).catch((error: unknown) => output.appendLine(message(error)));
+  const workspaces = new WorkspaceTree(path.join(context.globalStorageUri.fsPath, 'workspaces.json'), () => windows.others(), report);
   const workspaceView = vscode.window.createTreeView('memoExplorer.workspaces', {
     treeDataProvider: workspaces,
     canSelectMany: true,
@@ -665,6 +669,11 @@ export async function activate(context: vscode.ExtensionContext) {
   // ワークスペースの切り替えはメモの保存先に依存しないため、保存先を開けないときも使えるようにする
   const openWorkspace = async (target: string, forceNewWindow: boolean) => {
     if (!(await fs.stat(target).catch(() => undefined))) throw new Error(`ワークスペースが見つかりません。${target}`);
+    // VS Code は開いている側のウィンドウへ移ろうとするだけで、このウィンドウは変わらない。無反応に見えないよう理由を知らせる
+    if ((await windows.others()).has(target))
+      void vscode.window.showInformationMessage(
+        `「${workspaceName(target)}」は別のウィンドウで開いています。同じワークスペースを2つのウィンドウでは開けないため、ここで開くには先にそのウィンドウを閉じてください。`
+      );
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(target), {
       forceNewWindow,
       forceReuseWindow: !forceNewWindow
@@ -679,7 +688,7 @@ export async function activate(context: vscode.ExtensionContext) {
         .filter(w => !w.current && !w.missing)
         .map(w => ({
           label: workspaceName(w.path),
-          description: homePath(path.dirname(w.path)),
+          description: `${w.elsewhere ? '別のウィンドウ — ' : ''}${homePath(path.dirname(w.path))}`,
           run: () => openWorkspace(w.path, false)
         })),
       { label: '', kind: vscode.QuickPickItemKind.Separator },
@@ -719,7 +728,14 @@ export async function activate(context: vscode.ExtensionContext) {
     const targets = picked(workspace, all).map(w => w.path);
     await workspaces.update(list => list.filter(w => !targets.includes(w)));
   });
+  // 他のウィンドウが開いた・閉じたときに表示を更新する
+  const windowWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(windows.folder), '*'));
   context.subscriptions.push(
+    windows,
+    windowWatcher,
+    windowWatcher.onDidCreate(() => workspaces.refresh()),
+    windowWatcher.onDidChange(() => workspaces.refresh()),
+    windowWatcher.onDidDelete(() => workspaces.refresh()),
     workspaces,
     workspaceView,
     // 登録は全ウィンドウで共有するため、他のウィンドウから戻ったときに読み直す

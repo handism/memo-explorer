@@ -337,6 +337,20 @@ export async function run(): Promise<void> {
     const currentItem = api.workspaces.getTreeItem({ ...folderItem, current: true });
     assert.equal(currentItem.command, undefined, 'current workspace is not reopened');
     assert.equal(currentItem.contextValue, 'memoWorkspace.current');
+    // 別のウィンドウの代わりに、動いている親プロセスの名前で記録する
+    const record = path.join(path.dirname(storage), 'windows', String(process.ppid));
+    let updates = 0;
+    const updated = api.workspaces.onDidChangeTreeData(() => updates++);
+    await fs.writeFile(record, alpha);
+    await waitFor(() => updates > 0, 'view refreshed when another window opens');
+    const [elsewhere] = await api.workspaces.getChildren();
+    assert.equal(elsewhere.elsewhere, true);
+    assert.equal(api.workspaces.getTreeItem(elsewhere).contextValue, 'memoWorkspace.elsewhere');
+    updates = 0;
+    await fs.unlink(record);
+    await waitFor(() => updates > 0, 'view refreshed when another window closes');
+    updated.dispose();
+    assert.equal((await api.workspaces.getChildren())[0].elsewhere, false);
     const order = new vscode.DataTransfer();
     api.workspaces.handleDrag([missingItem], order);
     await api.workspaces.handleDrop(folderItem, order);

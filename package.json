@@ -334,7 +334,7 @@
         },
         {
           "command": "memo.openWorkspace",
-          "when": "view == memoExplorer.workspaces && viewItem == memoWorkspace",
+          "when": "view == memoExplorer.workspaces && viewItem =~ /^memoWorkspace(\\.elsewhere)?$/",
           "group": "navigation@1"
         },
         {

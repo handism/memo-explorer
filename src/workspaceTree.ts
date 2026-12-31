@@ -9,6 +9,8 @@ export interface Workspace {
   path: string;
   /** このウィンドウで開いている */
   current: boolean;
+  /** 別のウィンドウで開いている。VS Code は同じものを2つのウィンドウで開けないため、このウィンドウでは切り替えられない */
+  elsewhere: boolean;
   /** 移動・削除などで見つからない。勝手に外さず、利用者が解除できるよう残しておく */
   missing: boolean;
 }
@@ -25,6 +27,8 @@ export class WorkspaceTree extends PathListTree<Workspace> implements vscode.Tre
   readonly dropMimeTypes = [WorkspaceTree.mime];
   constructor(
     file: string,
+    /** 別のウィンドウで開いているワークスペース */
+    private readonly others: () => Promise<Set<string>>,
     /** ドロップでの書き込みの失敗を知らせる */
     private readonly report?: (error: unknown) => void
   ) {
@@ -46,11 +50,35 @@ export class WorkspaceTree extends PathListTree<Workspace> implements vscode.Tre
     const item = new vscode.TreeItem(workspaceName(workspace.path), vscode.TreeItemCollapsibleState.None);
     const folder = homePath(path.dirname(workspace.path));
     item.id = workspace.path;
-    item.description = workspace.missing ? '見つかりません' : workspace.current ? `現在 — ${folder}` : folder;
-    item.tooltip = workspace.missing ? `${workspace.path}（名前の変更・移動・削除されたため見つかりません）` : workspace.path;
-    item.contextValue = workspace.missing ? 'memoWorkspace.missing' : workspace.current ? 'memoWorkspace.current' : 'memoWorkspace';
+    item.description = workspace.missing
+      ? '見つかりません'
+      : workspace.current
+        ? `現在 — ${folder}`
+        : workspace.elsewhere
+          ? `別のウィンドウ — ${folder}`
+          : folder;
+    item.tooltip = workspace.missing
+      ? `${workspace.path}（名前の変更・移動・削除されたため見つかりません）`
+      : workspace.elsewhere
+        ? `${workspace.path}（別のウィンドウで開いています）`
+        : workspace.path;
+    item.contextValue = workspace.missing
+      ? 'memoWorkspace.missing'
+      : workspace.current
+        ? 'memoWorkspace.current'
+        : workspace.elsewhere
+          ? 'memoWorkspace.elsewhere'
+          : 'memoWorkspace';
     item.iconPath = new vscode.ThemeIcon(
-      workspace.missing ? 'warning' : workspace.current ? 'check' : workspace.path.endsWith('.code-workspace') ? 'layers' : 'folder'
+      workspace.missing
+        ? 'warning'
+        : workspace.current
+          ? 'check'
+          : workspace.elsewhere
+            ? 'multiple-windows'
+            : workspace.path.endsWith('.code-workspace')
+              ? 'layers'
+              : 'folder'
     );
     // 開いているものを開き直すとウィンドウが読み直されるため、クリックしても何もしない
     if (!workspace.missing && !workspace.current)
@@ -61,11 +89,13 @@ export class WorkspaceTree extends PathListTree<Workspace> implements vscode.Tre
     if (workspace) return [];
     // 読めなければ onDidChangeStatus で知らせ、最後に読めた一覧を表示し続ける
     await this.load().catch(() => undefined);
-    const current = currentWorkspace();
+    const current = currentWorkspace(),
+      others = await this.others();
     return Promise.all(
       this.list.map(async target => ({
         path: target,
         current: target === current,
+        elsewhere: target !== current && others.has(target),
         missing: !(await fs.stat(target).catch(() => undefined))
       }))
     );

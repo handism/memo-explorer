@@ -3,6 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   MemoStore,
   ExistsError,
@@ -27,6 +28,7 @@ import {
   workspaceName,
   maxSearchSize
 } from '../src/core';
+import { OpenWindows } from '../src/openWindows';
 
 test('home expansion and absolute storage paths', () => {
   assert.equal(storagePath('~/Documents/memo'), path.join(os.homedir(), 'Documents/memo'));
@@ -307,6 +309,27 @@ test('workspaces are shown by name and home-relative path', () => {
   assert.equal(workspaceName(path.join(home, 'app')), 'app');
   assert.equal(workspaceName(path.join(home, 'team.code-workspace')), 'team');
   assert.equal(workspaceName(path.parse(home).root), path.parse(home).root, 'file system root');
+});
+test('workspaces open in other windows are shared through files', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'memo-windows-'));
+  try {
+    const folder = path.join(root, 'windows');
+    const mine = new OpenWindows(folder),
+      other = new OpenWindows(folder, process.ppid);
+    assert.deepEqual([...(await mine.others())], [], 'missing folder');
+    await mine.record('/a');
+    await other.record('/b');
+    assert.deepEqual([...(await mine.others())], ['/b'], 'own window is excluded');
+    assert.deepEqual([...(await other.others())], ['/a']);
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    await new OpenWindows(folder, dead).record('/c');
+    assert.deepEqual([...(await mine.others())], ['/b'], 'windows that crashed are ignored');
+    await assert.rejects(fs.access(path.join(folder, String(dead))), 'and their records are removed');
+    other.dispose();
+    assert.deepEqual([...(await mine.others())], []);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 test('bookmarks reorder by drag and drop', () => {
   const p = (...s: string[]) => path.resolve('/memo', ...s);
