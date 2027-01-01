@@ -23,7 +23,7 @@ export async function searchText(
   report: (error: unknown) => void
 ): Promise<{ target: string; range: vscode.Range } | undefined> {
   const pick = vscode.window.createQuickPick<Item>();
-  pick.placeholder = 'メモ本文を検索（大文字・小文字を区別しません）';
+  pick.placeholder = 'メモ本文を検索（空白で区切ると、すべての語を含む行を探します）';
   pick.matchOnDescription = true;
   let current = 0,
     debounce: ReturnType<typeof setTimeout> | undefined,

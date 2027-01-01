@@ -191,6 +191,22 @@ test('full-text search across notes', async t => {
     [[5, 5]],
     'surrounding spaces in the query are ignored'
   );
+  await store.createFile(store.root, 'words.md', 'React の useEffect と依存配列\nReact だけの行\n依存配列、react、React');
+  for (const query of ['React 依存配列', '依存配列　react', 'react 依存 React'])
+    assert.deepEqual(
+      (await store.search(query)).map(m => [m.line, m.column, m.length, m.count]),
+      query.includes('依存配列')
+        ? [
+            [0, 0, 5, 1],
+            [2, 0, 4, 1]
+          ]
+        : [
+            [0, 0, 5, 1],
+            [2, 0, 2, 1]
+          ],
+      `lines containing every word: ${query}`
+    );
+  assert.deepEqual(await store.search('React 存在しない語'), []);
   await store.createFile(store.root, 'repeat.md', 'aa xx AA yy aa');
   assert.deepEqual(
     (await store.search('aa')).filter(m => m.entry.name === 'repeat.md').map(m => [m.column, m.length, m.count]),
@@ -327,6 +343,14 @@ test('workspaces open in other windows are shared through files', async () => {
     await assert.rejects(fs.access(path.join(folder, String(dead))), 'and their records are removed');
     other.dispose();
     assert.deepEqual([...(await mine.others())], []);
+    // OS の再起動前に書かれた記録は、同じプロセスIDのプロセスが動いていても無効
+    await other.record('/b');
+    const { mtimeMs } = await fs.stat(path.join(folder, String(process.ppid)));
+    const bootedAt = (time: number) => new OpenWindows(folder, process.pid, () => time);
+    assert.deepEqual([...(await bootedAt(mtimeMs).others())], ['/b']);
+    assert.deepEqual([...(await bootedAt(0).others())], ['/b'], 'unknown boot time');
+    assert.deepEqual([...(await bootedAt(mtimeMs + 60_000).others())], []);
+    await assert.rejects(fs.access(path.join(folder, String(process.ppid))));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
