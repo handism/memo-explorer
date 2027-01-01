@@ -108,7 +108,7 @@ export interface Match {
   line: number;
   column: number;
   length: number;
-  /** 同じ行での一致数。位置と長さは最初の一致を指す */
+  /** 同じ行での一致数。複数の語で検索したときは、すべての語がそろう回数。位置と長さは最も前の一致を指す */
   count: number;
   text: string;
 }
@@ -366,6 +366,7 @@ export class MemoStore {
     return result;
   }
   /**
+   * query を空白で区切り、すべての語を含む行を探す。
    * files を渡すとフォルダの走査を省く。入力のたびに検索する場合は一覧を使い回す。
    * 大きすぎて読まなかったメモは skipped で知らせる
    */
@@ -377,11 +378,11 @@ export class MemoStore {
     skipped?: (entry: Entry) => void
   ): Promise<Match[]> {
     const result: Match[] = [];
-    // 前後の空白は無視する。空白だけのクエリは検索しない
-    const trimmed = query.trim();
-    if (!trimmed) return result;
+    // 空白だけのクエリは検索しない。全角の空白でも区切る
+    const words = [...new Set(query.split(/\s+/).filter(word => word))];
+    if (!words.length) return result;
     // 正規表現で照合し、大文字・小文字の変換で文字数が変わっても元の行での位置と長さを返す
-    const pattern = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+    const patterns = words.map(word => new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'));
     const read = async (entry: Entry): Promise<Match[]> => {
       let handle: fs.FileHandle | undefined;
       try {
@@ -397,8 +398,15 @@ export class MemoStore {
           .replace(/^\uFEFF/, '')
           .split(/\r?\n/)
           .forEach((text, line) => {
-            const found = [...text.matchAll(pattern)];
-            if (found.length) matches.push({ entry, line, column: found[0].index, length: found[0][0].length, count: found.length, text });
+            const found: RegExpExecArray[][] = [];
+            for (const pattern of patterns) {
+              const hits = [...text.matchAll(pattern)];
+              if (!hits.length) return;
+              found.push(hits);
+            }
+            const first = found.map(hits => hits[0]).reduce((a, b) => (b.index < a.index ? b : a));
+            const count = Math.min(...found.map(hits => hits.length));
+            matches.push({ entry, line, column: first.index, length: first[0].length, count, text });
           });
         return matches;
       } catch {
